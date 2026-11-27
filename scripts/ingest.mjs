@@ -107,7 +107,11 @@ async function main() {
 
   runSanityChecks(dedupedRows);
   await upsertBatches(dedupedRows);
-  console.log('Done.');
+  // The dashboard's summary tables are materialised views (see schema.sql);
+  // they only show this week's rows once refreshed.
+  const { error } = await supabase.rpc('refresh_stats');
+  if (error) throw new Error(`refresh_stats failed: ${error.message}`);
+  console.log('Refreshed summary views. Done.');
 }
 
 main().catch((err) => {

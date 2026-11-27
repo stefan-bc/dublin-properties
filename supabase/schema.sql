@@ -41,7 +41,19 @@ create policy "public read access" on sales
 -- Views run as their owner (full table access), so grants below are required
 -- since RLS on the base table doesn't automatically extend to them.
 
-create or replace view sales_quarterly as
+-- One-off upgrade from the old plain views; drop view errors on a
+-- materialised view, so only drop what is still a plain view.
+do $$
+declare v text;
+begin
+  foreach v in array array['sales_quarterly','sales_by_district','district_quarterly','sales_by_type','sales_summary'] loop
+    if exists (select 1 from pg_class where relname = v and relkind = 'v') then
+      execute format('drop view %I', v);
+    end if;
+  end loop;
+end $$;
+
+create materialized view if not exists sales_quarterly as
 select
   date_trunc('quarter', sale_date)::date as quarter,
   percentile_cont(0.5) within group (order by price) as median_price,
@@ -50,7 +62,7 @@ from sales
 group by 1
 order by 1;
 
-create or replace view sales_by_district as
+create materialized view if not exists sales_by_district as
 select
   postal_district,
   percentile_cont(0.5) within group (order by price) as median_price,
@@ -66,7 +78,7 @@ order by 1;
 -- between the sale's quarter and the latest one (see app.js
 -- estimateCurrentValue). A district/quarter with no sales simply has no row
 -- here, rather than a row with a zero count.
-create or replace view district_quarterly as
+create materialized view if not exists district_quarterly as
 select
   postal_district,
   date_trunc('quarter', sale_date)::date as quarter,
@@ -77,7 +89,7 @@ where postal_district is not null
 group by 1, 2
 order by 1, 2;
 
-create or replace view sales_by_type as
+create materialized view if not exists sales_by_type as
 select
   property_type,
   percentile_cont(0.5) within group (order by price) as median_price,
@@ -87,8 +99,7 @@ where property_type is not null
 group by 1
 order by 2 desc;
 
-drop view if exists sales_summary;
-create or replace view sales_summary as
+create materialized view if not exists sales_summary as
 select
   count(*) as total_sales,
   percentile_cont(0.5) within group (order by price) as median_price,
@@ -96,6 +107,22 @@ select
 from sales;
 
 grant select on sales_quarterly, sales_by_district, district_quarterly, sales_by_type, sales_summary to anon, authenticated;
+
+-- Materialised, not plain views: as plain views each page load re-aggregated
+-- all ~256k sales, and a cold run could pass the anon role's 3s
+-- statement_timeout, leaving the dashboard blank until a refresh. The data
+-- only changes on the weekly ingest, which calls refresh_stats() at the end.
+create or replace function refresh_stats() returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  refresh materialized view sales_quarterly;
+  refresh materialized view sales_by_district;
+  refresh materialized view district_quarterly;
+  refresh materialized view sales_by_type;
+  refresh materialized view sales_summary;
+end $$;
+revoke execute on function refresh_stats() from public, anon, authenticated;
+grant execute on function refresh_stats() to service_role;
 
 -- Fuzzy address search for the dashboard's suggestion dropdown. PPR addresses
 -- are free-text and don't always match how people type them — exact-substring
