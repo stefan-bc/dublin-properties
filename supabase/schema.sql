@@ -123,6 +123,9 @@ begin
 end $$;
 revoke execute on function refresh_stats() from public, anon, authenticated;
 grant execute on function refresh_stats() to service_role;
+-- service_role otherwise inherits authenticator's 8s statement_timeout, and
+-- refresh_stats() takes ~20s over the full sales table. Applied 2026-12-02.
+alter role service_role set statement_timeout = '5min';
 
 -- Fuzzy address search for the dashboard's suggestion dropdown. PPR addresses
 -- are free-text and don't always match how people type them — exact-substring

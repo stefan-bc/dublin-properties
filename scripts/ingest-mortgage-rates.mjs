@@ -15,14 +15,15 @@ const CBI_PACKAGE_SHOW_URL = `https://opendata.centralbank.ie/api/3/action/packa
 const ECB_MIR_URL =
   'https://data-api.ecb.europa.eu/service/data/MIR/M.IE.B.A2C.AM.R.A.2250.EUR.N?format=jsondata';
 
-// CBI CSV column header -> our rate_type key. All five are "rates on new
-// business (%)" for Principal Dwelling Houses (excludes Buy-to-let).
-const CBI_COLUMNS = {
-  'Principal Dwelling Houses, floating rate, standard or LTV variable, rates on new business (%)': 'pdh_variable',
-  'Principal Dwelling Houses, floating rate, tracker mortgages, rates on new business (%)': 'pdh_tracker',
-  'Principal Dwelling Houses, floating rate, up to 1 year fixed, rates on new business (%)': 'pdh_fixed_up_to_1y',
-  'Principal Dwelling Houses, fixed rate, from 1 to 3 years, rates on new business (%)': 'pdh_fixed_1_3y',
-  'Principal Dwelling Houses, fixed rate, over 3 years, rates on new business (%)': 'pdh_fixed_over_3y',
+// CBI series code -> our rate_type key. All five are "rates on new business (%)"
+// for Principal Dwelling Houses (excludes Buy-to-let). The CSV is long format
+// (one row per series per date) since CBI's 2026 relayout; codes are stable.
+const CBI_SERIES = {
+  'M:IE:B:A22PDH:FV:R:A:2250:EUR:N': 'pdh_variable',
+  'M:IE:B:A22PDH:FT:R:A:2250:EUR:N': 'pdh_tracker',
+  'M:IE:B:A22PDH:F:R:A:2250:EUR:N': 'pdh_fixed_up_to_1y',
+  'M:IE:B:A22PDH:R:R:A:2250:EUR:N': 'pdh_fixed_1_3y',
+  'M:IE:B:A22PDH:U:R:A:2250:EUR:N': 'pdh_fixed_over_3y',
 };
 
 const supabaseUrl = process.env.SUPABASE_URL;
@@ -59,17 +60,18 @@ async function fetchCbiRows() {
   const csvRes = await fetch(resource.url);
   if (!csvRes.ok) throw new Error(`CBI CSV download failed: ${csvRes.status}`);
   const csvText = await csvRes.text();
-  const records = parse(csvText, { columns: true, skip_empty_lines: true, trim: true });
+  const records = parse(csvText, { bom: true, columns: true, skip_empty_lines: true, trim: true });
 
   const rows = [];
   for (const record of records) {
-    const quarter = quarterStart(record['Reporting date']);
-    for (const [column, rateType] of Object.entries(CBI_COLUMNS)) {
-      const rate_pct = parseRate(record[column]);
-      if (rate_pct === null) continue;
-      rows.push({ quarter, rate_type: rateType, rate_pct, source: 'cbi' });
-    }
+    const rateType = CBI_SERIES[record.GesmesCode];
+    if (!rateType) continue;
+    const rate_pct = parseRate(record.Observation);
+    if (rate_pct === null) continue;
+    rows.push({ quarter: quarterStart(record.ReportingDate), rate_type: rateType, rate_pct, source: 'cbi' });
   }
+  // Guard against another silent relayout: fail loudly rather than upsert nothing.
+  if (rows.length === 0) throw new Error('No CBI rows matched: CSV layout or series codes changed');
   console.log(`Parsed ${rows.length} CBI rate rows`);
   return rows;
 }

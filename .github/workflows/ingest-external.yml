@@ -14,10 +14,8 @@ jobs:
         with:
           node-version: '22'
       - run: npm install
-      - run: npm run ingest:rates
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      # ingest:rates runs monthly on the homelab instead: opendata.centralbank.ie's
+      # AWS WAF bot challenge blocks GitHub runner IPs (202, empty body).
       - run: npm run ingest:rent
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
